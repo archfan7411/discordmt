@@ -1,7 +1,9 @@
 local http = minetest.request_http_api()
 local settings = minetest.settings
 
+local host = settings:get('discord.host') or 'localhost'
 local port = settings:get('discord.port') or 8080
+local escape_formatting = settings:get_bool('discord.escape_formatting') or false
 local timeout = 10
 
 discord = {}
@@ -94,7 +96,7 @@ function discord.handle_response(response)
                 success = result
             }
             http.fetch({
-                url = 'localhost:'..tostring(port),
+                url = tostring(host)..':'..tostring(port),
                 timeout = timeout,
                 post_data = minetest.write_json(request)
             }, discord.handle_response)
@@ -103,18 +105,24 @@ function discord.handle_response(response)
 end
 
 function discord.send(message, id)
+    local content
+    if escape_formatting then
+        content = minetest.strip_colors(message):gsub("\\", "\\\\"):gsub("%*", "\\*"):gsub("_", "\\_"):gsub("^#", "\\#")
+    else
+        content = minetest.strip_colors(message)
+    end
     local data = {
         type = 'DISCORD-RELAY-MESSAGE',
-        content = minetest.strip_colors(message)
+        content = content
     }
     if id then
         data['context'] = id
     end
-    http.fetch({
-        url = 'localhost:'..tostring(port),
+    http.fetch_async({
+        url = tostring(host)..':'..tostring(port),
         timeout = timeout,
         post_data = minetest.write_json(data)
-    }, function(_) end)
+    })
 end
 
 function minetest.chat_send_all(message)
@@ -129,17 +137,34 @@ minetest.after(0, minetest.register_on_chat_message, function(name, message)
 end)
 
 local timer = 0
+local ongoing = nil
 minetest.register_globalstep(function(dtime)
     if dtime then
         timer = timer + dtime
         if timer > 0.2 then
-            http.fetch({
-                url = 'localhost:'..tostring(port),
-                timeout = timeout,
-                post_data = minetest.write_json({
-                    type = 'DISCORD-REQUEST-DATA'
+            if not ongoing then
+                ongoing = http.fetch_async({
+                    url = tostring(host)..':'..tostring(port),
+                    timeout = timeout,
+                    post_data = minetest.write_json({
+                        type = 'DISCORD-REQUEST-DATA'
+                    })
                 })
-            }, discord.handle_response)
+            else
+                local res = http.fetch_async_get(ongoing)
+
+                if res.completed == true then
+                    discord.handle_response(res)
+                    ongoing = http.fetch_async({
+                        url = tostring(host)..':'..tostring(port),
+                        timeout = timeout,
+                        post_data = minetest.write_json({
+                            type = 'DISCORD-REQUEST-DATA'
+                        })
+                    })
+                end
+            end
+
             timer = 0
         end
     end

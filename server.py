@@ -59,6 +59,7 @@ channel_id = int(config['RELAY']['channel_id'])
 port = int(config['RELAY']['port'])
 token = config['BOT']['token']
 logins_allowed = config['RELAY'].getboolean('allow_logins')
+remote_allowed = config['RELAY'].getboolean('allow_remote')
 do_clean_invites = config['RELAY'].getboolean('clean_invites')
 do_use_nicknames = config['RELAY'].getboolean('use_nicknames')
 if config['RELAY'].getboolean('send_every_3s'):
@@ -86,15 +87,19 @@ async def handle(request):
         data = await request.json()
         if data['type'] == 'DISCORD-RELAY-MESSAGE':
             msg = translation_re.sub('', data['content'])
-            msg = discord.utils.escape_mentions(msg)[:2000]
+            msg = discord.utils.escape_mentions(msg)
+            chunks = [msg[i:i+2000] for i in range(0, len(msg), 2000)]
             if 'context' in data:
                 id = int(data['context'])
                 target_channel = bot.get_partial_messageable(id)
-                await target_channel.send(msg)
+                for chunk in chunks:
+                    await target_channel.send(chunk)
             elif incoming_msgs is None:
-                await channel.send(msg)
+                for chunk in chunks:
+                    await channel.send(chunk)
             else:
-                incoming_msgs.append(msg)
+                for chunk in chunks:
+                    incoming_msgs.append(chunk)
 
             # discord.send should NOT block extensively on the Lua side
             return web.Response(text='Acknowledged')
@@ -179,7 +184,7 @@ async def login(ctx, username, password=''):
                        delete_after=10)
         try:
             await ctx.message.delete()
-        except discord.errros.Forbidden:
+        except discord.errors.Forbidden:
             print(f"Unable to delete possible password leak by user ID "
                   f"{ctx.author.id} due to insufficient permissions.")
         return
@@ -219,13 +224,14 @@ async def send_messages():
 
         to_send = []
         msglen = 0
-        while incoming_msgs and msglen + len(incoming_msgs[0]) < 1999:
+        while incoming_msgs and msglen + len(incoming_msgs[0]) <= 2000:
             msg = incoming_msgs.popleft()
             to_send.append(msg)
             msglen += len(msg) + 1
 
         try:
-            await channel.send('\n'.join(to_send))
+            await asyncio.wait_for(channel.send('\n'.join(to_send)),
+                                   timeout=10)
         except Exception:
             traceback.print_exc()
 
@@ -242,6 +248,9 @@ app.on_startup.append(on_startup)
 if __name__ == '__main__':
     try:
         print('='*37+'\nStarting relay. Press Ctrl-C to exit.\n'+'='*37)
-        web.run_app(app, host='localhost', port=port)
+        if remote_allowed:
+            web.run_app(app, host='0.0.0.0', port=port)
+        else:
+            web.run_app(app, host='localhost', port=port)
     except KeyboardInterrupt:
         pass
